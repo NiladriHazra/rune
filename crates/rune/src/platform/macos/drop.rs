@@ -222,18 +222,23 @@ fn operation(mask: usize) -> usize {
 }
 
 /// What each item of `pb` gives a drop, in order. An item that gives nothing is left out.
+/// File promises take precedence over `public.file-url` so a source that places both a promise
+/// and a transient staging URL still delivers through `NSFilePromiseReceiver`.
 fn items(pb: &NSPasteboard) -> Vec<(Retained<NSPasteboardItem>, Item)> {
     let promises: Vec<String> = promise_types().iter().map(|t| t.to_string()).collect();
     let Some(list) = pb.pasteboardItems() else { return Vec::new() };
     list.to_vec().into_iter().filter_map(|item| {
         let types: Vec<String> = item.types().iter().map(|t| t.to_string()).collect();
         let has = |t: &str| types.iter().any(|x| x == t);
-        let found = if has(FILE_URL) {
-            let url = item.stringForType(&NSString::from_str(FILE_URL))?;
-            file_path(&url).map(Item::File)
-        } else if types.iter().any(|t| promises.contains(t)) {
+        let found = if types.iter().any(|t| promises.contains(t)) {
             let uti = item.stringForType(&NSString::from_str(PROMISED_TYPE)).map(|s| s.to_string());
             Some(Item::Promise(uti.as_deref().and_then(extension)))
+        } else if let Some(path) = has(FILE_URL)
+            .then(|| item.stringForType(&NSString::from_str(FILE_URL)))
+            .flatten()
+            .and_then(|url| file_path(&url))
+        {
+            Some(Item::File(path))
         } else {
             IMAGES.iter().find(|(t, _)| has(t)).map(|&(t, ext)| Item::Image(t, ext))
         };
@@ -278,6 +283,42 @@ fn drop_dir() -> Option<PathBuf> {
 fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     (1..).map(|i| dir.join(if i == 1 { format!("{stem}.{ext}") } else { format!("{stem} {i}.{ext}") }))
         .find(|p| !p.exists()).unwrap_or_else(|| dir.join(format!("{stem}.{ext}")))
+}
+
+/// Whether `path` sits inside a macOS drag-staging temporary folder (`TemporaryItems` or an
+/// `NSIRD_*` item-provider folder) that the drag source deletes once `-performDragOperation:`
+/// returns `YES`.
+fn is_ephemeral_file(path: &Path) -> bool {
+    path.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy();
+        name == "TemporaryItems" || name.starts_with("NSIRD_")
+    })
+}
+
+/// Keeps an ephemeral dragged file alive in `dir` before `-performDragOperation:` returns,
+/// preserving its filename. Hard-links on the same volume to avoid copying bytes, falling back
+/// to a copy for regular files across volumes.
+fn snapshot_ephemeral(path: &Path, dir: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let (stem, ext) = match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot + 1..]),
+        _ => (name.as_ref(), ""),
+    };
+    let target = if ext.is_empty() {
+        (1..).map(|i| dir.join(if i == 1 { stem.to_owned() } else { format!("{stem} {i}") }))
+            .find(|p| !p.exists())
+            .unwrap_or_else(|| dir.join(stem))
+    } else {
+        free_name(dir, stem, ext)
+    };
+    std::fs::hard_link(path, &target)
+        .or_else(|_| std::fs::copy(path, &target).map(|_| ()))
+        .ok()
+        .map(|()| target)
 }
 
 /// The name an image takes from the URL it came from, if the item has one (a browser's image).
@@ -640,8 +681,16 @@ unsafe fn perform_drop(this: &AnyObject, info: &AnyObject) -> Bool {
             let mut entries = Vec::with_capacity(items.len());
             let mut has_images = false;
             let mut promised = false;
+            let mut kept_dir: Option<PathBuf> = None;
             for (item, found) in &items {
                 match found {
+                    Item::File(path) if is_ephemeral_file(path) => {
+                        if kept_dir.is_none() {
+                            kept_dir = drop_dir();
+                        }
+                        let kept = kept_dir.as_deref().and_then(|d| snapshot_ephemeral(path, d));
+                        entries.push(StagedEntry::File(kept.unwrap_or_else(|| path.clone())));
+                    }
                     Item::File(path) => entries.push(StagedEntry::File(path.clone())),
                     Item::Image(kind, ext) => {
                         if let Some(staged) = stage_image(item, kind, ext) {
