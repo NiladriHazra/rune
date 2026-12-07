@@ -115,6 +115,21 @@ impl El {
         }
         self
     }
+    /// Pass `false` so a secondary click or a finger's long press on [`El::selectable`] text in
+    /// this element or anything inside it opens no Copy menu, for an app that shows its own
+    /// toolbar over a selection. The long press still selects the word under the finger.
+    ///
+    /// ```
+    /// use rune::{col, text};
+    ///
+    /// let _list = col().text_menu(false).child(text("Long press a word").selectable(true));
+    /// ```
+    pub fn text_menu(mut self, on: bool) -> Self {
+        if !on || self.handlers.get().is_some_and(|h| h.no_text_menu) {
+            self.handlers.no_text_menu = !on;
+        }
+        self
+    }
     /// Mark this text field's misspelled words, as a browser's `spellcheck` does: the platform's
     /// checker (Windows' spell checking API, AppKit's `NSSpellChecker` on macOS, installed system
     /// Hunspell dictionaries on Linux or fetched Hunspell dictionaries on the web when the

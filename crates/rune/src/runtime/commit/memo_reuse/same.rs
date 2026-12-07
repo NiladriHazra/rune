@@ -302,6 +302,7 @@ fn same_handlers(
         drag_out,
         drag_threshold,
         touch_at_once,
+        no_text_menu,
         touch_drag_axis,
         claims_drag_axis,
         edge_drags,
@@ -375,6 +376,7 @@ fn same_handlers(
         && opt_rc_eq(&a.drag_out, drag_out)
         && a.drag_threshold == *drag_threshold
         && a.touch_at_once == *touch_at_once
+        && a.no_text_menu == *no_text_menu
         && a.touch_drag_axis == *touch_drag_axis
         && a.claims_drag_axis == *claims_drag_axis
         && match (&a.edge_drags, edge_drags) {

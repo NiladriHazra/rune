@@ -1719,6 +1719,8 @@ export function showMenu(h, json, x, y, minWidth, dark) {
         Object.fromEntries(['bg', 'fg', 'muted', 'line', 'hover'].filter(k => /^#[0-9a-f]{8}$/i.test(style[k])).map(k => [k, style[k]])));
     const len = (k, fallback) => Number.isFinite(style[k]) && style[k] >= 0 ? style[k] : fallback;
     const pad = len('padding', 4), radius = len('radius', 8), itemRadius = len('itemRadius', 4);
+    // A finger's device has no keys for a shortcut hint to name.
+    const noKeys = coarse();
     const menus = [];
     let answered = false;
     const answer = (id) => {
@@ -1770,10 +1772,10 @@ export function showMenu(h, json, x, y, minWidth, dark) {
                 tick.style.cssText = 'position:absolute;left:9px';
                 row.append(tick);
             }
-            if (entry.keyEquivalent || sub) {
+            if (sub || (entry.keyLabel && !noKeys)) {
                 const hint = document.createElement('span');
                 hint.setAttribute('aria-hidden', 'true');
-                hint.textContent = sub ? '›' : entry.keyEquivalent.replace(/^mod\+/i, navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+');
+                hint.textContent = sub ? '›' : entry.keyLabel;
                 hint.style.color = colors.muted;
                 row.append(hint);
             }
