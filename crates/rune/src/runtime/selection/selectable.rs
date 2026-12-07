@@ -624,6 +624,35 @@ impl RuntimeCore {
         Some(n.elided.map_or(at, |e| e.content(at)).min(spec.content.len()))
     }
 
+    /// Byte offset of the character of node `i`'s text drawn under window point (x, y): `None`
+    /// off its glyphs, such as past a line's end. A finger's long press takes the word it covers,
+    /// not the one beside the nearest caret, as touch browsers do.
+    fn text_char_at(&self, i: usize, x: f32, y: f32) -> Option<usize> {
+        let n = &self.tree.nodes[i];
+        let spec = n.text.as_ref()?;
+        let z = self.paint.drawn_scale.get(i).copied().unwrap_or(1.0).max(1e-4);
+        let (rect, x, y) = self.unturned_box_and_point(i, x, y);
+        if let Some(pt) = spec.positioned() {
+            let tf = super::positioned::PositionedTransform::from_window_box(n, pt, rect, z);
+            let [sx, sy] = tf.to_source(x, y)?;
+            return pt.hit(sx, sy).1;
+        }
+        let flow = n.text_layout.as_ref()?.view();
+        let s = self.env.scale;
+        let [ox, oy] = links::origin(n, spec, flow, rect, s, z);
+        let (fx, fy) = ((x - ox) * s / z, (y - oy) * s / z);
+        let hit = flow.hit(fx, fy);
+        let content = self.content_of(i);
+        [hit.before, Some(hit.index)].into_iter().flatten().find_map(|drawn| {
+            let at = n.elided.map_or(drawn, |e| e.content(drawn));
+            let len = content.get(at..)?.chars().next()?.len_utf8();
+            let (a, b) = n.elided.map_or((at, at + len), |e| (e.drawn(at, false), e.drawn(at + len, true)));
+            flow.range_boxes(a, b, true).iter().any(|(bb, _)| {
+                (bb.x0 as f32..=bb.x1 as f32).contains(&fx) && (bb.y0 as f32..=bb.y1 as f32).contains(&fy)
+            }).then_some(at)
+        })
+    }
+
     /// The text of group `g` a drag from `anchor` reaches at (x, y), and the byte there. Texts
     /// whose boxes overlap vertically (a table row's cells) form a band; in a band the point
     /// takes the text nearest it across. Between bands a drag down stops at the end of the band
@@ -754,12 +783,15 @@ impl RuntimeCore {
     pub(in crate::runtime) fn selection_menu(&mut self, app: &dyn ViewDriver, path: &str, x: f32, y: f32) -> bool {
         let Some(i) = self.live(path) else { return false };
         if !self.is_selectable(i) || self.tree.nodes[i].handlers.on_secondary_press.is_some() { return false; }
-        if (SECONDARY_SELECTS_WORD || self.host.text_menus || self.pointer.is_touch_input())
-            && let Some(at) = self.text_index_at(i, x, y)
+        let touch = self.pointer.is_touch_input();
+        let at = if touch { self.text_char_at(i, x, y) } else { self.text_index_at(i, x, y) };
+        if (SECONDARY_SELECTS_WORD || self.host.text_menus || touch)
+            && let Some(at) = at
             && range_in(&self.selection_ranges(), i).is_none_or(|(a, b)| at < a || at >= b)
+            && let (a, b) = self.unit_in(i, at, Unit::Word)
+            && !(touch && self.content_of(i)[a..b].trim().is_empty())
         {
             let content = self.content_of(i).to_owned();
-            let (a, b) = self.unit_in(i, at, Unit::Word);
             self.edit.selectable.presses = Default::default();
             self.select_step(phase::Event::Select(phase::Selection::new(path.to_owned(), content, (a, b), (a, b))));
         }
