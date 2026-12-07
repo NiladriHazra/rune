@@ -1719,8 +1719,8 @@ export function showMenu(h, json, x, y, minWidth, dark) {
         Object.fromEntries(['bg', 'fg', 'muted', 'line', 'hover'].filter(k => /^#[0-9a-f]{8}$/i.test(style[k])).map(k => [k, style[k]])));
     const len = (k, fallback) => Number.isFinite(style[k]) && style[k] >= 0 ? style[k] : fallback;
     const pad = len('padding', 4), radius = len('radius', 8), itemRadius = len('itemRadius', 4);
-    // A finger's device has no keys for a shortcut hint to name.
-    const noKeys = coarse();
+    // A device with only a finger has no keys for a shortcut hint to name; a touch laptop does.
+    const noKeys = coarse() && !matchMedia('(any-pointer: fine)').matches;
     const menus = [];
     let answered = false;
     const answer = (id) => {
