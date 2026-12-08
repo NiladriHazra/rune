@@ -235,17 +235,17 @@ impl dyn WebApp + '_ {
     }
 
     pub(super) fn touch_handle_grab(&mut self, handle: crate::runtime::selection::touch_ui::Handle, x: f32, y: f32) -> bool {
-        self.driver(|rt, _| rt.touch_handle_grab(handle, x, y))
+        self.driver(|rt, _| rt.touch_selectable_handle_grab(handle, x, y))
     }
 
     pub(super) fn touch_handle_drag(&mut self, x: f32, y: f32) -> bool {
         self.driver(|rt, app| rt.touch_handle_drag(app, x, y))
     }
 
-    pub(super) fn touch_handle_release(&mut self) -> bool {
+    pub(super) fn touch_handle_release(&mut self, lifted: bool) -> bool {
         self.driver(|rt, app| {
             rt.touch_handle_release();
-            rt.open_selectable_text_menu(app)
+            lifted && rt.open_selectable_text_menu(app)
         })
     }
 

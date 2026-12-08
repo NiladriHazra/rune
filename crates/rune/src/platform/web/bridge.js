@@ -1930,35 +1930,41 @@ function makeHandle(h, which) {
     bar.style.cssText = `position:absolute;left:${HANDLE_HIT / 2 - 1}px;width:2px;border-radius:1px;pointer-events:none`;
     knob.style.cssText = `position:absolute;left:${(HANDLE_HIT - HANDLE_KNOB) / 2}px;width:${HANDLE_KNOB}px;height:${HANDLE_KNOB}px;border-radius:50%;pointer-events:none`;
     el.append(bar, knob);
-    let grab = null;
+    const owns = event => h.handleGrab?.which === which && h.handleGrab.id === event.pointerId;
     const at = event => {
         const box = h.canvas.getBoundingClientRect();
-        return { x: event.clientX - box.left + grab.dx, y: event.clientY - box.top + grab.dy };
+        return { x: event.clientX - box.left + h.handleGrab.dx, y: event.clientY - box.top + h.handleGrab.dy };
     };
-    const release = event => {
-        if (!grab || event.pointerId !== grab.id) return;
-        grab = null;
-        h.send({ kind: 'touch_handle', handle: which, phase: 'release', x: 0, y: 0 });
+    const release = phase => event => {
+        if (!owns(event)) return;
+        h.handleGrab = null;
+        h.send({ kind: 'touch_handle', handle: which, phase, x: 0, y: 0 });
     };
+    // A mouse over a handle reaches the canvas under it, as it would with no handle drawn.
+    el.addEventListener('pointerover', event => {
+        if (event.pointerType === 'mouse') el.style.pointerEvents = 'none';
+    });
     el.addEventListener('pointerdown', event => {
         event.preventDefault();
         event.stopPropagation();
         const anchor = h.touchSelection?.[which];
-        if (!anchor || grab) return;
+        if (!anchor || h.handleGrab || event.button !== 0) return;
         const box = h.canvas.getBoundingClientRect();
-        grab = { id: event.pointerId, dx: anchor[0] - (event.clientX - box.left), dy: (anchor[1] + anchor[2]) / 2 - (event.clientY - box.top) };
+        h.handleGrab = { which, id: event.pointerId, dx: anchor[0] - (event.clientX - box.left), dy: (anchor[1] + anchor[2]) / 2 - (event.clientY - box.top) };
         el.setPointerCapture?.(event.pointerId);
         h.send({ kind: 'touch_handle', handle: which, phase: 'grab', ...at(event) });
     });
     el.addEventListener('pointermove', event => {
-        if (!grab || event.pointerId !== grab.id) return;
+        if (!owns(event)) return;
         event.preventDefault();
         event.stopPropagation();
         h.send({ kind: 'touch_handle', handle: which, phase: 'move', ...at(event) });
     });
-    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(name, release);
+    el.addEventListener('pointerup', release('release'));
+    el.addEventListener('pointercancel', release('cancel'));
+    el.addEventListener('lostpointercapture', release('cancel'));
     document.body.append(el);
-    return { el, bar, knob, dragging: () => grab !== null };
+    return { el, bar, knob };
 }
 
 function placeHandle(h, handle, which, [x, top, bottom, visible], color) {
@@ -1977,18 +1983,42 @@ function placeHandle(h, handle, which, [x, top, bottom, visible], color) {
 }
 
 // Draws the handles at the ends of a finger's selection (`json` from `sync_handles`), or takes
-// them and the selection's row of actions down when it is empty.
+// them and the selection's row of actions down when it is empty. A handle a finger still holds
+// is cancelled first, so Rune stops dragging a selection that is gone.
 export function syncTouchSelection(h, json) {
     const spec = json ? JSON.parse(json) : null;
     h.touchSelection = spec;
     if (!spec) {
+        const grab = h.handleGrab;
+        h.handleGrab = null;
+        if (grab) queueMicrotask(() => h.send({ kind: 'touch_handle', handle: grab.which, phase: 'cancel', x: 0, y: 0 }));
+        h.unfollowTouchSelection?.();
+        h.unfollowTouchSelection = null;
         for (const handle of Object.values(h.handles ?? {})) handle.el.remove();
         h.handles = null;
         const pill = h.menu?.pill;
         if (pill) queueMicrotask(() => pill.answer(null));
         return;
     }
-    h.handles ??= { start: makeHandle(h, 'start'), end: makeHandle(h, 'end') };
+    if (!h.handles) {
+        h.handles = { start: makeHandle(h, 'start'), end: makeHandle(h, 'end') };
+        // The canvas moves with a scrolled page or a pinch-zoomed viewport without Rune hearing.
+        const follow = () => placeTouchSelection(h);
+        window.addEventListener('scroll', follow, { capture: true, passive: true });
+        window.visualViewport?.addEventListener('scroll', follow);
+        window.visualViewport?.addEventListener('resize', follow);
+        h.unfollowTouchSelection = () => {
+            window.removeEventListener('scroll', follow, { capture: true });
+            window.visualViewport?.removeEventListener('scroll', follow);
+            window.visualViewport?.removeEventListener('resize', follow);
+        };
+    }
+    placeTouchSelection(h);
+}
+
+function placeTouchSelection(h) {
+    const spec = h.touchSelection;
+    if (!spec || !h.handles) return;
     const color = typeof spec.color === 'string' && /^#[0-9a-f]{6,8}$/i.test(spec.color) ? spec.color : '#0a84ff';
     placeHandle(h, h.handles.start, 'start', spec.start, color);
     placeHandle(h, h.handles.end, 'end', spec.end, color);
@@ -2018,11 +2048,12 @@ export function showTextPill(h, json, rect, dark) {
     };
     for (const entry of spec.items) {
         if (entry.separator || entry.menu || entry.enabled === false) continue;
-        const item = document.createElement('div');
+        const item = document.createElement('button');
+        item.type = 'button';
         item.setAttribute('role', 'menuitem');
         item.setAttribute('data-rune-item', entry.id);
         item.textContent = entry.title;
-        item.style.cssText = 'display:flex;align-items:center;height:32px;padding:0 12px;border-radius:8px;cursor:default';
+        item.style.cssText = 'display:flex;align-items:center;height:32px;padding:0 12px;margin:0;border:0;border-radius:8px;background:transparent;color:inherit;font:inherit;letter-spacing:inherit;cursor:default';
         item.addEventListener('pointerdown', event => {
             event.preventDefault();
             item.style.background = colors.hover;
@@ -2046,7 +2077,7 @@ export function showTextPill(h, json, rect, dark) {
         pill.style.visibility = 'visible';
     };
     place(Array.from(rect));
-    const onDown = event => { if (!pill.contains(event.target)) answer(null); };
+    const onDown = event => { if (!pill.contains(event.target) || event.button !== 0) answer(null); };
     const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); answer(null); } };
     const onBlur = () => answer(null);
     document.addEventListener('pointerdown', onDown, true);
@@ -4069,6 +4100,7 @@ export function destroy(h) {
     h.cancelFilePicker?.();
     exitPointerLock(h);
     closeMenu(h, false);
+    h.handleGrab = null;
     syncTouchSelection(h, '');
     h.disposed = true;
     h.image = undefined;

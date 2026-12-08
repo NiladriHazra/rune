@@ -126,6 +126,8 @@ pub(super) struct Bridge {
     touch_selection: bool,
     /// The handles `bridge.js` last drew, as `syncTouchSelection` JSON (empty for none).
     handles: String,
+    /// The open menu is a finger's text menu drawn as a row of actions (`showTextPill`).
+    pill: bool,
 }
 
 /// Reads the pasted image bytes from the page's clipboard bridge.
@@ -154,7 +156,7 @@ impl Bridge {
         let handle = mount(canvas, callback.as_ref().unchecked_ref(), embedded, fit_height, document, test_id_attr, automation);
         Self { handle, _callback: callback, dispose_viewport, mods: ModifiersState::empty(), is_mac: is_mac(), control_click: false,
             mirror: Default::default(), a11y: Default::default(),
-            copy_cache: String::new(), fit_height, document, page: None, scroll_x: Vec::new(), caret: None, visual_viewport: None, visual_viewport_sent: None, announced: 0, a11y_seq: Default::default(), a11y_schedule: Default::default(), families: Default::default(), media_keys: false, touch_selection: false, handles: String::new() }
+            copy_cache: String::new(), fit_height, document, page: None, scroll_x: Vec::new(), caret: None, visual_viewport: None, visual_viewport_sent: None, announced: 0, a11y_seq: Default::default(), a11y_schedule: Default::default(), families: Default::default(), media_keys: false, touch_selection: false, handles: String::new(), pill: false }
     }
 
     /// The first frame is on screen: a page swaps its static export for the live mirror.
@@ -162,10 +164,12 @@ impl Bridge {
 
     /// Opens `show` as the page's own menu, its top-left at its window point. A finger's text
     /// menu over selectable text opens as a row of actions over the selection instead.
-    pub(super) fn show_menu(&self, show: &crate::popup_menu::Show, rt: &crate::runtime::RuntimeCore) {
+    pub(super) fn show_menu(&mut self, show: &crate::popup_menu::Show, rt: &crate::runtime::RuntimeCore) {
         let json = show.menu.to_json().to_string();
         let dark = rt.surface_dark();
-        match rt.selectable_touch_selection_snapshot().filter(|_| show.selectable_menu && self.touch_selection) {
+        let snap = rt.selectable_touch_selection_snapshot().filter(|_| show.selectable_menu && self.touch_selection);
+        self.pill = snap.is_some();
+        match snap {
             Some(snap) => show_text_pill(&self.handle, &json, &snap.content_rect, dark),
             None => show_menu(&self.handle, &json, show.at.0, show.at.1, show.min_width, dark),
         }
@@ -601,8 +605,10 @@ impl Running {
             // keeps the row of actions up over the grown selection.
             Some("menu") => {
                 let id = event["id"].as_str();
-                if self.app.resolve_popup(id).is_err() { self.app.resolve_popup(None).ok(); }
-                if id == Some("select-all") && self.input.touch_selection {
+                let pill = std::mem::take(&mut self.input.pill);
+                let resolved = self.app.resolve_popup(id).is_ok();
+                if !resolved { self.app.resolve_popup(None).ok(); }
+                if pill && resolved && id == Some("select-all") && self.input.touch_selection {
                     self.app.open_selectable_text_menu();
                 }
             }
@@ -615,7 +621,7 @@ impl Running {
                 let moved = match event["phase"].as_str() {
                     Some("grab") => self.app.touch_handle_grab(handle, x, y),
                     Some("move") => self.app.touch_handle_drag(x, y),
-                    _ => self.app.touch_handle_release(),
+                    phase => self.app.touch_handle_release(phase == Some("release")),
                 };
                 if !moved && event["phase"].as_str() == Some("move") { return false; }
             }
@@ -812,9 +818,16 @@ impl Running {
                 if matches!(touch.phase, TouchPhase::Started) { self.input.touch_selection = !self.input.document; }
                 let ts_ms = take_touch_timestamp(&self.input.handle, touch.id as f64);
                 let event_time = super::web_math::web_touch_event_time(self.app.rt().now_clock(), ts_ms, performance_now());
-                let ended_in_menu = matches!(touch.phase, TouchPhase::Ended) && self.app.rt().touch_in_menu();
+                let ended = matches!(touch.phase, TouchPhase::Ended);
+                let ended_in_menu = ended && self.app.rt().touch_in_menu();
+                let selected_before = self.app.rt().has_nonempty_selection();
                 self.app.touch_at(touch, event_time);
                 self.sync_touch_hold();
+                // A double tap selected a word: its row of actions opens as a long press's does.
+                let tap_selected = ended && !selected_before && self.input.touch_selection
+                    && self.app.rt().popup_menu().is_none()
+                    && self.app.rt().selectable_touch_selection_snapshot().is_some();
+                if tap_selected { self.app.open_selectable_text_menu(); }
                 // A tap is a user activation: links, the clipboard and focus act before the handler
                 // returns. Lifting the finger after a long press opened a menu leaves DOM focus in
                 // the menu; in a page only a tap that left something focused needs activation.

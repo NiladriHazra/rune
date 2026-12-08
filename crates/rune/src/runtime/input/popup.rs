@@ -137,7 +137,7 @@ impl RuntimeCore {
         if let (Some(field), Some(id)) = (request.field, picked) {
             self.field_menu_pick(app, *field, id, &mut one);
         }
-        if select_all && self.select_all_key(app) {
+        if select_all && self.select_all_of_selection(app) {
             self.commit.dirty = true;
         }
         (request.on_pick)(app.states(), picked, &mut one);

@@ -472,7 +472,16 @@ impl RuntimeCore {
                 _ => {}
             }
         }
+        self.touch_selectable_handle_grab(handle, window_x, window_y)
+    }
 
+    /// Starts dragging `handle` of the `El::selectable` selection, never a focused field's, at
+    /// window point `(window_x, window_y)`: a host that draws handles only for selectable text.
+    pub(crate) fn touch_selectable_handle_grab(&mut self, handle: Handle, window_x: f32, window_y: f32) -> bool {
+        let zoom = self.host.zoom.k.max(1e-4);
+        let pos = (window_x / zoom, window_y / zoom);
+        self.edit.stop_edge_scroll();
+        self.edit.handle_drag = HandleDrag::Idle;
         if handle == Handle::Caret {
             return false;
         }
