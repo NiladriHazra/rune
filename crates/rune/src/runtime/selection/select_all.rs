@@ -50,7 +50,6 @@ impl RuntimeCore {
     }
 
     /// Whether `select_all_key` has a mounted selectable target.
-    #[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
     pub(in crate::runtime) fn can_select_all_text(&self) -> bool {
         self.select_all_target().is_some()
     }

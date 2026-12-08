@@ -57,6 +57,10 @@ extern "C" {
     fn show_menu(handle: &JsValue, json: &str, x: f32, y: f32, min_width: f32, dark: bool);
     #[wasm_bindgen(js_name = hideMenu)]
     pub(super) fn hide_menu(handle: &JsValue);
+    #[wasm_bindgen(js_name = showTextPill)]
+    fn show_text_pill(handle: &JsValue, json: &str, rect: &[f32], dark: bool);
+    #[wasm_bindgen(js_name = syncTouchSelection)]
+    fn sync_touch_selection(handle: &JsValue, json: &str);
     #[wasm_bindgen(js_name = takeTouchTimestamp)]
     fn take_touch_timestamp(handle: &JsValue, id: f64) -> f64;
     #[wasm_bindgen(js_name = performanceNow)]
@@ -117,6 +121,11 @@ pub(super) struct Bridge {
     families: (String, String),
     /// Whether `bridge.js` currently forwards and prevents default on media keys.
     media_keys: bool,
+    /// The last press was a finger's: selectable text's selection gets handles and its text menu
+    /// opens as a pill over it.
+    touch_selection: bool,
+    /// The handles `bridge.js` last drew, as `syncTouchSelection` JSON (empty for none).
+    handles: String,
 }
 
 /// Reads the pasted image bytes from the page's clipboard bridge.
@@ -145,15 +154,36 @@ impl Bridge {
         let handle = mount(canvas, callback.as_ref().unchecked_ref(), embedded, fit_height, document, test_id_attr, automation);
         Self { handle, _callback: callback, dispose_viewport, mods: ModifiersState::empty(), is_mac: is_mac(), control_click: false,
             mirror: Default::default(), a11y: Default::default(),
-            copy_cache: String::new(), fit_height, document, page: None, scroll_x: Vec::new(), caret: None, visual_viewport: None, visual_viewport_sent: None, announced: 0, a11y_seq: Default::default(), a11y_schedule: Default::default(), families: Default::default(), media_keys: false }
+            copy_cache: String::new(), fit_height, document, page: None, scroll_x: Vec::new(), caret: None, visual_viewport: None, visual_viewport_sent: None, announced: 0, a11y_seq: Default::default(), a11y_schedule: Default::default(), families: Default::default(), media_keys: false, touch_selection: false, handles: String::new() }
     }
 
     /// The first frame is on screen: a page swaps its static export for the live mirror.
     pub(super) fn presented(&self) { presented_js(&self.handle); }
 
-    /// Opens `show` as the page's own menu, its top-left at its window point.
-    pub(super) fn show_menu(&self, show: &crate::popup_menu::Show, dark: bool) {
-        show_menu(&self.handle, &show.menu.to_json().to_string(), show.at.0, show.at.1, show.min_width, dark);
+    /// Opens `show` as the page's own menu, its top-left at its window point. A finger's text
+    /// menu over selectable text opens as a row of actions over the selection instead.
+    pub(super) fn show_menu(&self, show: &crate::popup_menu::Show, rt: &crate::runtime::RuntimeCore) {
+        let json = show.menu.to_json().to_string();
+        let dark = rt.surface_dark();
+        match rt.selectable_touch_selection_snapshot().filter(|_| show.selectable_menu && self.touch_selection) {
+            Some(snap) => show_text_pill(&self.handle, &json, &snap.content_rect, dark),
+            None => show_menu(&self.handle, &json, show.at.0, show.at.1, show.min_width, dark),
+        }
+    }
+
+    /// Draws the selection handles of selectable text a finger selected, or takes them down.
+    pub(super) fn sync_handles(&mut self, rt: &crate::runtime::RuntimeCore) {
+        let snap = rt.selectable_touch_selection_snapshot().filter(|_| self.touch_selection);
+        let next = snap.map_or_else(String::new, |snap| {
+            let end = snap.end.unwrap_or(snap.start);
+            let anchor = |a: crate::runtime::selection::touch_ui::HandleAnchor| [a.x, a.top, a.bottom, if a.visible { 1.0 } else { 0.0 }];
+            let color = rt.touch_selection_color().filter(|c| c.r + c.g + c.b < 2.7).map(|c| c.hex());
+            serde_json::json!({ "start": anchor(snap.start), "end": anchor(end), "rect": snap.content_rect, "color": color }).to_string()
+        });
+        if next != self.handles {
+            sync_touch_selection(&self.handle, &next);
+            self.handles = next;
+        }
     }
 
     fn sync_mirror(&self) {
@@ -272,6 +302,7 @@ impl Running {
             }
             self.input.scroll_x = next;
         }
+        self.input.sync_handles(self.app.rt());
         if focus { activate(&self.input.handle); }
         self.sync_pointer_lock();
     }
@@ -566,9 +597,27 @@ impl Running {
                 a11y_press = matches!(event["kind"].as_str(), Some("a11y_press" | "a11y_custom" | "a11y_value"));
                 flush_a11y = true;
             }
-            // The page's menu (`showMenu`) was picked from or dismissed.
+            // The page's menu (`showMenu`) was picked from or dismissed. A finger's Select All
+            // keeps the row of actions up over the grown selection.
             Some("menu") => {
-                if self.app.resolve_popup(event["id"].as_str()).is_err() { self.app.resolve_popup(None).ok(); }
+                let id = event["id"].as_str();
+                if self.app.resolve_popup(id).is_err() { self.app.resolve_popup(None).ok(); }
+                if id == Some("select-all") && self.input.touch_selection {
+                    self.app.open_selectable_text_menu();
+                }
+            }
+            // A finger on a selection handle (`syncTouchSelection`), at its caret in window points.
+            Some("touch_handle") => {
+                use crate::runtime::selection::touch_ui::Handle;
+                let x = event["x"].as_f64().unwrap_or(0.0) as f32;
+                let y = event["y"].as_f64().unwrap_or(0.0) as f32;
+                let handle = if event["handle"].as_str() == Some("start") { Handle::Start } else { Handle::End };
+                let moved = match event["phase"].as_str() {
+                    Some("grab") => self.app.touch_handle_grab(handle, x, y),
+                    Some("move") => self.app.touch_handle_drag(x, y),
+                    _ => self.app.touch_handle_release(),
+                };
+                if !moved && event["phase"].as_str() == Some("move") { return false; }
             }
             // The browser's menu takes this right-click (bridge.js): its release opens none of Rune's.
             Some("secondary_browser") => { self.app.rt_mut().secondary_abandon(); return false; }
@@ -669,6 +718,7 @@ impl Running {
             }
             WindowEvent::MouseInput { button, state, .. } if !self.app.rt().touching() => {
                 immediate = true;
+                if *state == ElementState::Pressed { self.input.touch_selection = false; }
                 let Some((x, y)) = self.app.rt().pointer() else { return false };
                 let mods = crate::window::map_mods(self.input.mods);
                 let action = self.app.mouse_button(
@@ -759,6 +809,7 @@ impl Running {
             // On a canvas as tall as its content the browser takes vertical pans and cancels the
             // touch; taps and horizontal drags stay Rune's.
             WindowEvent::Touch(touch) => {
+                if matches!(touch.phase, TouchPhase::Started) { self.input.touch_selection = !self.input.document; }
                 let ts_ms = take_touch_timestamp(&self.input.handle, touch.id as f64);
                 let event_time = super::web_math::web_touch_event_time(self.app.rt().now_clock(), ts_ms, performance_now());
                 let ended_in_menu = matches!(touch.phase, TouchPhase::Ended) && self.app.rt().touch_in_menu();

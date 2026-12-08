@@ -237,6 +237,11 @@ pub(in crate::runtime) fn same_keyed_path(a: &str, b: &str) -> bool {
 }
 
 impl caret::TextInputState {
+    /// A press is dragging the selection, or a finger holds one of its touch handles.
+    pub(super) fn selection_dragging(&self) -> bool {
+        self.selectable.phase.dragging() || self.handle_drag.is_selectable()
+    }
+
     /// With nothing selected the basis reads ends of 0: nothing that compares it can change its
     /// answer, since any selection made since differs in its path.
     pub(super) fn same_selection_basis(&self, commits: u64, from: &Basis) -> bool {
@@ -247,14 +252,14 @@ impl caret::TextInputState {
             && from.2 == sel.map_or(0, |s| s.anchor)
             && from.3 == sel.map_or(0, |s| s.focus)
             && from.4.as_deref() == sel.and_then(|s| s.far.as_ref()).map(|f| f.path.as_str())
-            && from.5 == phase.dragging()
+            && from.5 == self.selection_dragging()
     }
 
     pub(super) fn selection_basis(&self, commits: u64) -> Basis {
         let phase = &self.selectable.phase;
         let sel = phase.selection();
         (commits, sel.map(|s| s.path.clone()), sel.map_or(0, |s| s.anchor), sel.map_or(0, |s| s.focus),
-            sel.and_then(|s| s.far.as_ref()).map(|f| f.path.clone()), phase.dragging())
+            sel.and_then(|s| s.far.as_ref()).map(|f| f.path.clone()), self.selection_dragging())
     }
 
     pub(super) fn cached_selection_snapshot(&self, commits: u64) -> Option<Option<Rc<TextSelection>>> {
@@ -428,8 +433,10 @@ impl RuntimeCore {
     /// of the selection changed, started or cleared.
     pub(in crate::runtime) fn selection_changes(&mut self, app: &dyn ViewDriver) -> Vec<Action> {
         if self.edit.sel_heard.from.as_ref().is_some_and(|f| self.edit.same_selection_basis(self.commit.commits, f)) { return Vec::new(); }
-        // A release is heard by whoever holds the selection, though it didn't change.
-        let released = self.edit.sel_heard.from.as_ref().is_some_and(|f| f.5 && !self.edit.selectable.phase.dragging());
+        // A release, or a finger grabbing a selection handle, is heard by whoever holds the
+        // selection, though it didn't change.
+        let released = self.edit.sel_heard.from.as_ref().is_some_and(|f| f.5 && !self.edit.selection_dragging());
+        let grabbed = self.edit.sel_heard.from.as_ref().is_some_and(|f| !f.5 && self.edit.handle_drag.is_selectable());
         self.edit.sel_heard.from = Some(self.edit.selection_basis(self.commit.commits));
         if self.edit.sel_heard.by_path.is_empty() && !self.tree.nodes.iter().any(|n| n.handlers.get().is_some_and(|h| h.on_selection_change.is_some())) {
             return Vec::new();
@@ -482,8 +489,8 @@ impl RuntimeCore {
                 }
                 (a, b) => a.is_none() && b.is_none(),
             };
-            if !same || (released && now.is_some()) {
-                let change = SelectionChange { selection: now.clone(), was: before.is_some(), dragging: self.edit.selectable.phase.dragging() };
+            if !same || ((released || grabbed) && now.is_some()) {
+                let change = SelectionChange { selection: now.clone(), was: before.is_some(), dragging: self.edit.selection_dragging() };
                 out.push(Action::SelectionChange(path.clone(), change));
             }
             if let Some(now) = now { heard.insert(path, now); }
@@ -745,8 +752,14 @@ impl RuntimeCore {
         true
     }
 
+    /// Text `i` or an element around it opted out of Rune's text menu
+    /// ([`El::text_menu`](crate::El::text_menu)`(false)`).
+    pub(in crate::runtime) fn text_menu_off(&self, i: usize) -> bool {
+        std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent).any(|p| self.tree.nodes[p].handlers.no_text_menu)
+    }
+
     /// A secondary click on selectable text `path` without its own `on_secondary_press` opens the
-    /// Copy menu. On macOS, and for a finger's long press anywhere, it selects the word under the
+    /// Copy menu, with Select All for a finger. On macOS, and for a finger's long press anywhere, it selects the word under the
     /// pointer first when the click is outside the selection, as AppKit text and touch browsers
     /// do; elsewhere a mouse leaves the selection as it is, as Chromium's does on Windows and
     /// Linux. Under an [`El::text_menu`](crate::El::text_menu)`(false)` it opens no menu. False
@@ -765,17 +778,18 @@ impl RuntimeCore {
             self.edit.selectable.presses = Default::default();
             self.select_step(phase::Event::Select(phase::Selection::new(path.to_owned(), content, (a, b), (a, b))));
         }
-        let no_menu = std::iter::successors(Some(i), |&p| self.tree.nodes[p].parent)
-            .any(|p| self.tree.nodes[p].handlers.no_text_menu);
-        if no_menu { return true; }
+        if self.text_menu_off(i) { return true; }
         let (text, html) = self.copy_content(app).map_or((None, None), |(t, h)| (Some(t), h));
-        let Some(menu) = link_menu::build_context_menu(link_menu::ContextMenuTarget {
+        let Some(mut menu) = link_menu::build_context_menu(link_menu::ContextMenuTarget {
             has_link: false,
             has_on_link: false,
             image: None,
             selectable: true,
             copy_enabled: text.is_some(),
         }) else { return false };
+        if touch && self.can_select_all_text() {
+            menu = menu.item(crate::PopupItem::new("select-all", crate::labels::label(crate::Label::SelectAll)));
+        }
         log_event!(self, "selection menu {path}");
         self.host.popups.push_back(crate::popup_menu::Request {
             menu,

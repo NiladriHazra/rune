@@ -267,7 +267,7 @@ impl RuntimeCore {
         })
     }
 
-    fn selectable_touch_selection_snapshot(&self) -> Option<TouchSelectionSnapshot> {
+    pub(crate) fn selectable_touch_selection_snapshot(&self) -> Option<TouchSelectionSnapshot> {
         let h = self.selection_holder_end()?;
         let f = self.focus_holder_end(h)?;
         let sel = self.edit.selectable.phase.selection()?;
@@ -302,9 +302,18 @@ impl RuntimeCore {
             content_rect,
             editable: false,
             can_copy: true,
-            can_select_all: false,
+            can_select_all: self.can_select_all_text(),
             revision: self.edit.touch_selection_rev,
         })
+    }
+
+    /// The selection highlight of the `El::selectable` text holding the selection, opaque, for a
+    /// host that draws its handles in the same colour.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn touch_selection_color(&self) -> Option<crate::Color> {
+        let EndRef::Mounted(i) = self.selection_holder_end()? else { return None };
+        let spec = self.tree.nodes[i].text.as_deref()?;
+        Some(crate::Color { a: 1.0, ..spec.cold.selection })
     }
 
     fn selectable_end_anchor(&self, end: EndRef, byte: usize, affinity: parley::Affinity) -> HandleAnchor {
@@ -725,7 +734,7 @@ impl RuntimeCore {
     /// reopening the Android floating `ActionMode` after a handle drag, Select All, or tapping
     /// the caret handle.
     pub(crate) fn open_selection_text_menu(&mut self, app: &mut dyn AppDriver) -> bool {
-        if self.front_is_text_menu() {
+        if self.host.popups.front().is_some_and(|r| r.text_menu) {
             // Can't fail: a front menu is open (no `NotOpen`) and a cancel picks no item.
             self.resolve_popup(app, None).ok();
         }
@@ -747,10 +756,24 @@ impl RuntimeCore {
             });
             return true;
         }
+        self.open_selectable_text_menu(app)
+    }
+
+    /// Queues the Copy and Select All text menu for the non-empty `El::selectable` selection,
+    /// unless its text opted out with `El::text_menu(false)`.
+    pub(crate) fn open_selectable_text_menu(&mut self, app: &mut dyn AppDriver) -> bool {
+        if self.host.popups.front().is_some_and(|r| r.text_menu) {
+            self.resolve_popup(app, None).ok();
+        }
+        if let Some(EndRef::Mounted(i)) = self.selection_holder_end()
+            && self.text_menu_off(i)
+        {
+            return false;
+        }
         let Some((text, html)) = self.copy_content(app) else {
             return false;
         };
-        let Some(menu) = link_menu::build_context_menu(link_menu::ContextMenuTarget {
+        let Some(mut menu) = link_menu::build_context_menu(link_menu::ContextMenuTarget {
             has_link: false,
             has_on_link: false,
             image: None,
@@ -759,6 +782,9 @@ impl RuntimeCore {
         }) else {
             return false;
         };
+        if self.can_select_all_text() {
+            menu = menu.item(crate::PopupItem::new("select-all", crate::labels::label(crate::Label::SelectAll)));
+        }
         self.host.popups.push_back(crate::popup_menu::Request {
             menu,
             anchor: crate::PopupAnchor::Point(0.0, 0.0),

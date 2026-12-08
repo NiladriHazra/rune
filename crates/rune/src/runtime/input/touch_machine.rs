@@ -284,7 +284,7 @@ pub(super) enum TouchEffect {
     BeginPan { origin: (f32, f32), horizontal: bool, vertical: Option<NodeId> },
     PanMove { scroll: NodeId, along: f32 },
     EndScroll { scroll: Option<NodeId>, velocity: f32 },
-    BeginTouchSelectionDrag { origin: (f32, f32) },
+    SlideOffScroll { origin: (f32, f32) },
     CommitTap((f32, f32)),
     CommitWindowDragTap,
     PointerMove((f32, f32)),
@@ -470,7 +470,7 @@ fn step_single_move(
                 (None, Some(id)) => Mode::Pan { scroll: id, horizontal: false },
                 (None, None) => {
                     if tap_focus {
-                        effects.push(TouchEffect::BeginTouchSelectionDrag { origin: f.origin });
+                        effects.push(TouchEffect::SlideOffScroll { origin: f.origin });
                     }
                     Mode::Drag
                 }

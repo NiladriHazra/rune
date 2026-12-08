@@ -133,8 +133,12 @@ impl RuntimeCore {
         }
         let mut one = self.transaction(app);
         let field_local = request.field.as_ref().is_some_and(|f| self.path_local_only(f.path()));
+        let select_all = request.text_menu && request.field.is_none() && picked == Some("select-all");
         if let (Some(field), Some(id)) = (request.field, picked) {
             self.field_menu_pick(app, *field, id, &mut one);
+        }
+        if select_all && self.select_all_key(app) {
+            self.commit.dirty = true;
         }
         (request.on_pick)(app.states(), picked, &mut one);
         let local_only = one.stays_local() || field_local;
@@ -160,7 +164,7 @@ impl RuntimeCore {
         let request = self.host.popups.open_first()?;
         match request.validate().and(rect) {
             Ok(rect) => {
-                let show = Show::new(request.menu.clone(), &request.anchor, rect);
+                let show = Show { selectable_menu: request.text_menu && request.field.is_none(), ..Show::new(request.menu.clone(), &request.anchor, rect) };
                 self.trace_event("popup-menu:open");
                 // Asked for outside a frame (an update): the next frame drops the hover.
                 if self.release_pointer_for_popup() { self.commit.dirty = true; }
