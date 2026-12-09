@@ -155,8 +155,8 @@ impl RuntimeCore {
     fn refresh_hover_inner(&mut self, x: f32, y: f32, for_build: bool) -> bool {
         self.pointer.hover_hold.flips_ready = false;
         if self.pointer.hover_hold.released() && !self.layout_moving() { self.pointer.hover_hold.settled(); }
-        let top = (!self.pointer.left()).then(|| self.top_hover_hit(x, y)).flatten();
-        let hovered = (!self.pointer.left()).then(|| self.hover_target(top, x, y)).flatten();
+        let top = self.pointer.hovers().then(|| self.top_hover_hit(x, y)).flatten();
+        let hovered = self.pointer.hovers().then(|| self.hover_target(top, x, y)).flatten();
         // What `within_next` and `decide_hold` read under the pointer's own position.
         let tracked = self.within_tracked();
         let pos_top = if self.pointer.pos == Some((x, y)) { top }
@@ -197,7 +197,7 @@ impl RuntimeCore {
         let top = self.pos_top();
         let mut within = std::mem::take(&mut self.pointer.hover_hold.within);
         self.within_next(top, &mut within);
-        let hovered = (!self.pointer.left()).then_some(self.pointer.pos).flatten().filter(|_| self.pointer.hover_may_hold()).and_then(|(x, y)| self.hover_target(top, x, y));
+        let hovered = self.pointer.hovers().then_some(self.pointer.pos).flatten().filter(|_| self.pointer.hover_may_hold()).and_then(|(x, y)| self.hover_target(top, x, y));
         let held = self.decide_hold(hovered, Some(&within), None, top);
         self.pointer.hover_hold.set_held(held);
         self.apply_within(&within.inside, held);
@@ -205,9 +205,9 @@ impl RuntimeCore {
         self.pointer.hover_dirty = true;
     }
 
-    /// The topmost hover hit under the pointer, while it's in the window.
+    /// The topmost hover hit under the pointer, while it can hover.
     fn pos_top(&self) -> Option<usize> {
-        (!self.pointer.left()).then_some(self.pointer.pos).flatten().and_then(|(x, y)| self.top_hover_hit(x, y))
+        self.pointer.hovers().then_some(self.pointer.pos).flatten().and_then(|(x, y)| self.top_hover_hit(x, y))
     }
 
     fn apply_hovered(&mut self, mut hovered: Option<usize>, held: bool) {
@@ -410,9 +410,9 @@ impl RuntimeCore {
             return;
         }
         let pressing = self.pointer.any_button_down();
-        // Touch has no hover: an active finger never starts a link hover and ends any
-        // mouse-driven link hover that was open before the touch landed.
-        let next = if self.pointer.is_touch_input() || self.pointer.left() {
+        // An active finger never starts a link hover and ends any mouse-driven link hover
+        // that was open before the touch landed.
+        let next = if !self.pointer.hovers() {
             None
         } else if held {
             self.pointer.link_hover.as_deref().and_then(|cur| {
@@ -559,7 +559,7 @@ impl RuntimeCore {
     }
 
     fn pointer_hovers(&self, i: usize, top: Option<usize>) -> bool {
-        if self.pointer.left() { return false; }
+        if !self.pointer.hovers() { return false; }
         let Some((x, y)) = self.pointer.pos else { return false };
         match top {
             Some(t) if self.node_holds(i, t) => true,
@@ -772,7 +772,7 @@ impl RuntimeCore {
             let mut within = std::mem::take(&mut self.pointer.hover_hold.within);
             let tracked = self.within_tracked();
             if tracked { self.within_next(top, &mut within); }
-            let hovered = (!self.pointer.left()).then_some(self.pointer.pos).flatten().filter(|_| self.pointer.hover_may_hold()).and_then(|(x, y)| self.hover_target(top, x, y));
+            let hovered = self.pointer.hovers().then_some(self.pointer.pos).flatten().filter(|_| self.pointer.hover_may_hold()).and_then(|(x, y)| self.hover_target(top, x, y));
             let held = self.decide_hold(hovered, tracked.then_some(&within), Some(&flips), top);
             self.pointer.hover_hold.within = within;
             active_tracks = std::mem::take(&mut self.pointer.hover_hold.active_tracks);
