@@ -186,7 +186,7 @@ impl RuntimeCore {
         let layout = self.tree.nodes[i].text_layout.clone();
         let point = hit_at.and_then(|(x, y)| self.input_text_point(i, x, y));
         let s = self.env.scale;
-        let select_word = self.host.text_menus;
+        let select_word = self.host.text_menus || self.pointer.touching();
         if self.kbd.focus.path() != Some(path.as_str()) {
             self.set_focus(app, Some(path.clone()), false);
         }
@@ -204,8 +204,8 @@ impl RuntimeCore {
                 let (a, b) = e.range();
                 // A press in the selection keeps it for Cut and Copy. Elsewhere it moves the caret
                 // there, selecting a misspelled word as Chromium does — and on a `host.text_menus`
-                // touch host, selecting the word under the finger while leaving blank space beside
-                // the text as a caret so the toolbar offers Paste.
+                // host or under a finger's long press, selecting the word under it while leaving
+                // blank space beside the text as a caret so the toolbar offers Paste.
                 if a == b || caret < a || caret > b {
                     let word = spell
                         .then(|| crate::spell::misspelled_at(&e.text, caret))
@@ -226,7 +226,7 @@ impl RuntimeCore {
             selection_change(app.states(), one);
         }
         let Some((menu, field)) = self.build_field_menu(app, i, path.clone(), at, hit_offset) else { return false };
-        if self.host.text_menus {
+        if select_word {
             self.edit.bump_touch_selection_rev();
         }
         one.commit = one.commit.instant();

@@ -3,6 +3,10 @@
 //! double click and the first click an `on_double_press` pairs with.
 use super::*;
 
+/// How far (points, each axis) a finger's second tap may land from its first and still be a
+/// double tap: a fingertip lands wider than a mouse clicks, as iOS's tap recognizer allows.
+pub(in crate::runtime) const DOUBLE_TAP_SLOP: f32 = 40.0;
+
 /// `b` is within the click slop of `a` on each axis.
 pub(in crate::runtime) fn within_slop(a: (f32, f32), b: (f32, f32)) -> bool {
     (b.0 - a.0).abs() <= CLICK_SLOP && (b.1 - a.1).abs() <= CLICK_SLOP
@@ -31,8 +35,18 @@ impl PressRun {
     /// Counts a press on `path` at `now`: one more than the last press when that was on the same
     /// element and the press [`follows`] it, else 1.
     pub(in crate::runtime) fn press(&mut self, path: &str, now: f64, point: (f32, f32), interval: f64) -> u32 {
+        self.press_within(path, now, point, interval, CLICK_SLOP)
+    }
+
+    /// Counts a press as [`Self::press`] does, a finger's (`touch`) within [`DOUBLE_TAP_SLOP`].
+    pub(in crate::runtime) fn press_by(&mut self, path: &str, now: f64, point: (f32, f32), interval: f64, touch: bool) -> u32 {
+        self.press_within(path, now, point, interval, if touch { DOUBLE_TAP_SLOP } else { CLICK_SLOP })
+    }
+
+    fn press_within(&mut self, path: &str, now: f64, point: (f32, f32), interval: f64, slop: f32) -> u32 {
+        let near = |was: (f32, f32)| (point.0 - was.0).abs() <= slop && (point.1 - was.1).abs() <= slop;
         match &mut self.last {
-            Some(last) if last.path == path && follows(last.at, last.point, now, point, interval) => {
+            Some(last) if last.path == path && now - last.at <= interval && near(last.point) => {
                 (last.at, last.point) = (now, point);
                 last.count += 1;
                 last.count

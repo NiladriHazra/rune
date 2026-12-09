@@ -164,7 +164,7 @@ impl RuntimeCore {
         let request = self.host.popups.open_first()?;
         match request.validate().and(rect) {
             Ok(rect) => {
-                let show = Show { selectable_menu: request.text_menu && request.field.is_none(), ..Show::new(request.menu.clone(), &request.anchor, rect) };
+                let show = Show { text_menu: request.text_menu, ..Show::new(request.menu.clone(), &request.anchor, rect) };
                 self.trace_event("popup-menu:open");
                 // Asked for outside a frame (an update): the next frame drops the hover.
                 if self.release_pointer_for_popup() { self.commit.dirty = true; }

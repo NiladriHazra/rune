@@ -307,11 +307,17 @@ impl RuntimeCore {
         })
     }
 
-    /// The selection highlight of the `El::selectable` text holding the selection, opaque, for a
-    /// host that draws its handles in the same colour.
+    /// The selection highlight of the focused field or `El::selectable` text a snapshot of `kind`
+    /// shows, opaque, for a host that draws its handles in the same colour.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub(crate) fn touch_selection_color(&self) -> Option<crate::Color> {
-        let EndRef::Mounted(i) = self.selection_holder_end()? else { return None };
+    pub(crate) fn touch_selection_color(&self, kind: TouchSelectionKind) -> Option<crate::Color> {
+        let i = match kind {
+            TouchSelectionKind::FieldCaret | TouchSelectionKind::FieldRange => self.focused_index()?,
+            TouchSelectionKind::SelectableRange => {
+                let EndRef::Mounted(i) = self.selection_holder_end()? else { return None };
+                i
+            }
+        };
         let spec = self.tree.nodes[i].text.as_deref()?;
         Some(crate::Color { a: 1.0, ..spec.cold.selection })
     }

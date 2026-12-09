@@ -365,7 +365,7 @@ impl RuntimeCore {
             self.edit.input_click.presses.clear();
             1
         } else {
-            self.edit.input_click.presses.press(&path, now, (x, y), self.double_click_interval).min(3) as u8
+            self.edit.input_click.presses.press_by(&path, now, (x, y), self.double_click_interval, touch).min(3) as u8
         };
         let check_pill = direct && !shift;
         self.edit.input_click.capture = Capture::Held { dragging: Some(path.clone()) };

@@ -107,7 +107,7 @@ impl RuntimeCore {
         let path = self.tree.nodes[i].path.clone();
         let content = self.content_of(i).to_owned();
         let now = self.now_clock();
-        let clicks = self.edit.selectable.presses.press(&path, now, (x, y), self.double_click_interval).min(3);
+        let clicks = self.edit.selectable.presses.press_by(&path, now, (x, y), self.double_click_interval, self.pointer.is_touch_input()).min(3);
         let i_end = EndRef::Mounted(i);
         let holder = self.selection_holder_end().filter(|&h| h == i_end || self.end_same_group(h, i_end));
         match holder {
@@ -137,7 +137,7 @@ impl RuntimeCore {
         let path = self.tree.nodes[i].path.clone();
         let content = self.content_of(i).to_owned();
         let now = self.now_clock();
-        let clicks = self.edit.selectable.presses.press(&path, now, (x, y), self.double_click_interval).min(3);
+        let clicks = self.edit.selectable.presses.press_by(&path, now, (x, y), self.double_click_interval, self.pointer.is_touch_input()).min(3);
         let i_end = EndRef::Mounted(i);
         let holder = self.selection_holder_end().filter(|&h| h == i_end || self.end_same_group(h, i_end));
         match holder {

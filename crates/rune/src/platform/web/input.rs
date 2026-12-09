@@ -121,13 +121,18 @@ pub(super) struct Bridge {
     families: (String, String),
     /// Whether `bridge.js` currently forwards and prevents default on media keys.
     media_keys: bool,
-    /// The last press was a finger's: selectable text's selection gets handles and its text menu
-    /// opens as a pill over it.
+    /// The last press was a finger's: a focused field's or selectable text's selection gets
+    /// handles and its text menu opens as a row of actions over it.
     touch_selection: bool,
     /// The handles `bridge.js` last drew, as `syncTouchSelection` JSON (empty for none).
     handles: String,
     /// The open menu is a finger's text menu drawn as a row of actions (`showTextPill`).
     pill: bool,
+}
+
+/// Whether a focused field or selectable text holds a non-empty selection a finger can grab.
+fn ranged(rt: &crate::runtime::RuntimeCore) -> bool {
+    rt.touch_selection_snapshot().is_some_and(|s| s.kind != crate::runtime::selection::touch_ui::TouchSelectionKind::FieldCaret)
 }
 
 /// Reads the pasted image bytes from the page's clipboard bridge.
@@ -163,11 +168,11 @@ impl Bridge {
     pub(super) fn presented(&self) { presented_js(&self.handle); }
 
     /// Opens `show` as the page's own menu, its top-left at its window point. A finger's text
-    /// menu over selectable text opens as a row of actions over the selection instead.
+    /// menu, a field's or selectable text's, opens as a row of actions over the selection instead.
     pub(super) fn show_menu(&mut self, show: &crate::popup_menu::Show, rt: &crate::runtime::RuntimeCore) {
         let json = show.menu.to_json().to_string();
         let dark = rt.surface_dark();
-        let snap = rt.selectable_touch_selection_snapshot().filter(|_| show.selectable_menu && self.touch_selection);
+        let snap = rt.touch_selection_snapshot().filter(|_| show.text_menu && self.touch_selection);
         self.pill = snap.is_some();
         match snap {
             Some(snap) => show_text_pill(&self.handle, &json, &snap.content_rect, dark),
@@ -175,13 +180,15 @@ impl Bridge {
         }
     }
 
-    /// Draws the selection handles of selectable text a finger selected, or takes them down.
+    /// Draws the selection handles of a field's or selectable text's range a finger selected, or
+    /// takes them down. A field's bare caret has none: a tap moves it.
     pub(super) fn sync_handles(&mut self, rt: &crate::runtime::RuntimeCore) {
-        let snap = rt.selectable_touch_selection_snapshot().filter(|_| self.touch_selection);
+        use crate::runtime::selection::touch_ui::TouchSelectionKind;
+        let snap = rt.touch_selection_snapshot().filter(|s| self.touch_selection && s.kind != TouchSelectionKind::FieldCaret);
         let next = snap.map_or_else(String::new, |snap| {
             let end = snap.end.unwrap_or(snap.start);
             let anchor = |a: crate::runtime::selection::touch_ui::HandleAnchor| [a.x, a.top, a.bottom, if a.visible { 1.0 } else { 0.0 }];
-            let color = rt.touch_selection_color().filter(|c| c.r + c.g + c.b < 2.7).map(|c| c.hex());
+            let color = rt.touch_selection_color(snap.kind).filter(|c| c.r + c.g + c.b < 2.7).map(|c| c.hex());
             serde_json::json!({ "start": anchor(snap.start), "end": anchor(end), "rect": snap.content_rect, "color": color }).to_string()
         });
         if next != self.handles {
@@ -609,7 +616,7 @@ impl Running {
                 let resolved = self.app.resolve_popup(id).is_ok();
                 if !resolved { self.app.resolve_popup(None).ok(); }
                 if pill && resolved && id == Some("select-all") && self.input.touch_selection {
-                    self.app.open_selectable_text_menu();
+                    self.app.open_selection_text_menu();
                 }
             }
             // A finger on a selection handle (`syncTouchSelection`), at its caret in window points.
@@ -703,6 +710,9 @@ impl Running {
     pub(super) fn window_input(&mut self, event: &WindowEvent, window: &Arc<Window>) -> bool {
         let scale = window.scale_factor() as f32;
         let mut activate = crate::input::host_events::WebActivate::Never;
+        // Whether a finger's selection had a range before the lift: a double tap that gave it one
+        // opens its row of actions as a long press does.
+        let mut tap_ranged = None;
         let (mut immediate, mut is_key_down) = (false, false);
         match event {
             WindowEvent::ModifiersChanged(mods) => {
@@ -820,14 +830,9 @@ impl Running {
                 let event_time = super::web_math::web_touch_event_time(self.app.rt().now_clock(), ts_ms, performance_now());
                 let ended = matches!(touch.phase, TouchPhase::Ended);
                 let ended_in_menu = ended && self.app.rt().touch_in_menu();
-                let selected_before = self.app.rt().has_nonempty_selection();
+                tap_ranged = ended.then(|| ranged(self.app.rt()));
                 self.app.touch_at(touch, event_time);
                 self.sync_touch_hold();
-                // A double tap selected a word: its row of actions opens as a long press's does.
-                let tap_selected = ended && !selected_before && self.input.touch_selection
-                    && self.app.rt().popup_menu().is_none()
-                    && self.app.rt().selectable_touch_selection_snapshot().is_some();
-                if tap_selected { self.app.open_selectable_text_menu(); }
                 // A tap is a user activation: links, the clipboard and focus act before the handler
                 // returns. Lifting the finger after a long press opened a menu leaves DOM focus in
                 // the menu; in a page only a tap that left something focused needs activation.
@@ -848,6 +853,11 @@ impl Running {
             self.app.frame(0.0);
             if is_key_down { sync_key(&self.input.handle, self.app.rt_mut().take_key_consumed()); }
             self.commit_requests(window);
+            if tap_ranged == Some(false) && self.input.touch_selection
+                && self.app.rt().popup_menu().is_none() && ranged(self.app.rt())
+            {
+                self.app.open_selection_text_menu();
+            }
             let focus = activate.should_activate(self.app.rt());
             self.sync_input(focus);
             let rt = self.app.rt();
